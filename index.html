@@ -1,0 +1,419 @@
+
+
+<!DOCTYPE html>
+
+<html lang="cs">
+
+<head>
+
+<meta charset="UTF-8">
+
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>Člověče, nezlob se</title>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+
+<style>
+
+*{box-sizing:border-box}
+
+body{margin:0;background:#142b36;color:white;font-family:Arial,sans-serif;text-align:center;padding:16px}
+
+h1{font-size:25px}
+
+.panel{background:#203e49;padding:16px;border-radius:15px;margin:12px auto;max-width:520px}
+
+button,input{font-size:16px;padding:12px;border:0;border-radius:9px;margin:5px}
+
+button{background:#f5c84c;color:#182832;font-weight:bold}
+
+input{max-width:100%;width:180px}
+
+#board{width:min(90vw,390px);height:min(90vw,390px);margin:18px auto;position:relative;background:#e8e5d8;border:7px solid #fff;border-radius:50%}
+
+.cell{position:absolute;width:7%;height:7%;border-radius:50%;background:#c5c6bc;transform:translate(-50%,-50%)}
+
+.cell.safe{background:#e8b94b}
+
+.piece{position:absolute;width:27px;height:27px;border:3px solid white;border-radius:50%;transform:translate(-50%,-50%);z-index:3;box-shadow:0 2px 5px #333}
+
+.red{background:#e74c3c}.blue{background:#3498db}
+
+#pieces button{margin:5px}
+
+.small{font-size:13px;color:#cbd9dc}
+
+#status{font-size:18px;font-weight:bold}
+
+</style>
+
+</head>
+
+<body>
+
+<h1>🎲 ČLOVĚČE, NEZLOB SE!</h1>
+
+<div class="panel" id="lobby">
+
+<h3>Soukromá herní místnost</h3>
+
+<button onclick="createRoom()">Vytvořit místnost</button>
+
+<p id="roomInfo"></p>
+
+<input id="roomCode" placeholder="Kód kamaráda">
+
+<button onclick="joinRoom()">Připojit se</button>
+
+<p class="small">Hrajete pouze s člověkem, kterému předáš kód místnosti.</p>
+
+</div>
+
+<div id="game" style="display:none">
+
+<div class="panel">
+
+<div id="players">🔴 Hráč 1 vs 🔵 Hráč 2</div>
+
+<div id="status">Čeká se na soupeře...</div>
+
+<button onclick="roll()">🎲 Hodit kostkou</button>
+
+<div id="dice">Kostka: –</div>
+
+<div id="pieces"></div>
+
+<label><input type="checkbox" id="auto"> 🤖 Autoplay za mě</label>
+
+</div>
+
+<div id="board"></div>
+
+<div class="panel">
+
+<button onclick="copyInvite()">🔗 Kopírovat pozvánku</button>
+
+<button onclick="location.reload()">Opustit hru</button>
+
+</div>
+
+</div>
+
+<script>
+
+let peer,conn,host=false,player=0,room="";
+
+let state={turn:0,dice:0,tokens:[[-1,-1,-1,-1],[-1,-1,-1,-1]],winner:-1};
+
+let busy=false,autoTimer=null;
+
+const safe=[0,10,20,30];
+
+function randomCode(){return Math.random().toString(36).slice(2,8).toUpperCase()}
+
+function createRoom(){
+
+ room="cnz-"+randomCode();
+
+ host=true;player=0;
+
+ peer=new Peer(room);
+
+ peer.on("open",()=>{
+
+  document.getElementById("roomInfo").innerText="Tvůj kód: "+room;
+
+  showGame();render();
+
+ });
+
+ peer.on("connection",c=>{
+
+  if(conn){c.close();return}
+
+  conn=c;
+
+  setupConnection();
+
+  conn.on("open",()=>sendState());
+
+ });
+
+ peer.on("error",e=>alert("Chyba spojení: "+e.type));
+
+}
+
+function joinRoom(){
+
+ room=document.getElementById("roomCode").value.trim();
+
+ if(!room){alert("Zadej kód místnosti.");return}
+
+ host=false;player=1;
+
+ peer=new Peer();
+
+ peer.on("open",()=>{
+
+  conn=peer.connect(room);
+
+  setupConnection();
+
+  conn.on("open",()=>showGame());
+
+ });
+
+ peer.on("error",e=>alert("Nepodařilo se připojit: "+e.type));
+
+}
+
+function setupConnection(){
+
+ conn.on("data",msg=>{
+
+  if(host){
+
+   if(msg.type==="action") apply(msg.action,1);
+
+  }else if(msg.type==="state"){
+
+   state=msg.state;render();
+
+  }
+
+ });
+
+}
+
+function showGame(){
+
+ document.getElementById("lobby").style.display="none";
+
+ document.getElementById("game").style.display="block";
+
+ drawBoard();render();
+
+}
+
+function sendState(){
+
+ if(conn&&conn.open)conn.send({type:"state",state});
+
+}
+
+function action(a){
+
+ if(player!==state.turn||state.winner!==-1)return;
+
+ if(host)apply(a,0);
+
+ else if(conn&&conn.open)conn.send({type:"action",action:a});
+
+}
+
+function apply(a,who){
+
+ if(state.turn!==who||state.winner!==-1)return;
+
+ if(a.type==="roll"){
+
+  if(state.dice!==0)return;
+
+  state.dice=Math.floor(Math.random()*6)+1;
+
+  if(!legalMoves(who).length){
+
+   state.turn=1-who;state.dice=0;
+
+  }
+
+ }else if(a.type==="move"){
+
+  if(a.n<0||a.n>3||!legalMoves(who).includes(a.n))return;
+
+  let p=state.tokens[who][a.n];
+
+  p=p<0?0:p+state.dice;
+
+  state.tokens[who][a.n]=p;
+
+  let captured=false;
+
+  if(p<40){
+
+   let pos=(p+(who===0?0:20))%40;
+
+   if(!safe.includes(pos)){
+
+    for(let i=0;i<4;i++){
+
+     let op=state.tokens[1-who][i];
+
+     if(op>=0&&op<40&&(op+(who===0?20:0))%40===pos){
+
+      state.tokens[1-who][i]=-1;captured=true;
+
+     }
+
+    }
+
+   }
+
+  }
+
+  if(state.tokens[who].every(x=>x===44))state.winner=who;
+
+  let six=state.dice===6;
+
+  state.dice=0;
+
+  if(!six&&!captured)state.turn=1-who;
+
+ }
+
+ render();sendState();scheduleAuto();
+
+}
+
+function legalMoves(w){
+
+ if(!state.dice)return[];
+
+ return state.tokens[w].map((p,i)=>
+
+  (p===-1?state.dice===6:p+state.dice<=44)?i:-1
+
+ ).filter(i=>i!==-1);
+
+}
+
+function roll(){action({type:"roll"})}
+
+function move(n){action({type:"move",n})}
+
+function render(){
+
+ document.getElementById("players").innerText=
+
+  "🔴 Hráč 1 "+(state.turn===0?"👈":"")+" | 🔵 Hráč 2 "+(state.turn===1?"👈":"");
+
+ document.getElementById("dice").innerText="Kostka: "+(state.dice||"–");
+
+ document.getElementById("status").innerText=state.winner>=0?
+
+  (state.winner===player?"🏆 Vyhrál/a jsi!":"🏆 Vyhrál soupeř!") :
+
+  state.turn===player?"Jsi na tahu!":"Čekáš na soupeře...";
+
+ document.getElementById("pieces").innerHTML=state.dice?
+
+  legalMoves(state.turn).map(n=>`<button onclick="move(${n})">Figurka ${n+1}</button>`).join(""):"Vyber hod kostkou.";
+
+ drawPieces();
+
+}
+
+function drawBoard(){
+
+ const b=document.getElementById("board");b.innerHTML="";
+
+ for(let i=0;i<40;i++){
+
+  let a=(i/40)*Math.PI*2-Math.PI/2;
+
+  let x=50+40*Math.cos(a),y=50+40*Math.sin(a);
+
+  let d=document.createElement("div");
+
+  d.className="cell"+(safe.includes(i)?" safe":"");
+
+  d.style.left=x+"%";d.style.top=y+"%";b.appendChild(d);
+
+ }
+
+}
+
+function drawPieces(){
+
+ const b=document.getElementById("board");
+
+ b.querySelectorAll(".piece").forEach(x=>x.remove());
+
+ state.tokens.forEach((arr,w)=>arr.forEach((p,n)=>{
+
+  let x,y;
+
+  if(p<0){x=w===0?12+n*8:58+n*8;y=w===0?48:52}
+
+  else if(p>=40){x=50+(n-1.5)*7;y=50+(w===0?-1:1)*(p-39)*5}
+
+  else{
+
+   let pos=(p+(w===0?0:20))%40;
+
+   let a=(pos/40)*Math.PI*2-Math.PI/2;
+
+   x=50+40*Math.cos(a);y=50+40*Math.sin(a);
+
+  }
+
+  let d=document.createElement("div");
+
+  d.className="piece "+(w===0?"red":"blue");
+
+  d.style.left=x+"%";d.style.top=y+"%";
+
+  d.title=(w===0?"Červená":"Modrá")+" figurka "+(n+1);
+
+  b.appendChild(d);
+
+ }));
+
+}
+
+function scheduleAuto(){
+
+ clearTimeout(autoTimer);
+
+ if(document.getElementById("auto").checked&&state.turn===player&&state.winner===-1){
+
+  autoTimer=setTimeout(()=>{
+
+   if(!state.dice)roll();
+
+   else{
+
+    let moves=legalMoves(player);
+
+    if(moves.length)move(moves[Math.floor(Math.random()*moves.length)]);
+
+   }
+
+  },900);
+
+ }
+
+}
+
+document.getElementById("auto").addEventListener("change",scheduleAuto);
+
+function copyInvite(){
+
+ let link=location.href.split("?")[0]+"?room="+room;
+
+ if(navigator.clipboard)navigator.clipboard.writeText(link).then(()=>alert("Pozvánka zkopírována: "+room));
+
+ else alert("Pošli kamarádovi kód: "+room);
+
+}
+
+const q=new URLSearchParams(location.search).get("room");
+
+if(q)document.getElementById("roomCode").value=q;
+
+</script>
+
+</body>
+
+</html>
